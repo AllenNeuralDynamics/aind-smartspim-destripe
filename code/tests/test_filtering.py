@@ -160,6 +160,27 @@ class SmartspimFiltering(unittest.TestCase):
         self.assertEqual(result.shape, input_image.shape)
         self.assertTrue(np.all(np.isfinite(result)))  # Ensure no inf or nan
 
+    def test_log_space_fft_filtering_removes_stripes_with_defaults(self):
+        """The defaults must filter: a `level` reaching pywt as 0 returns the input."""
+        rows, cols = 128, 128
+        rng = np.random.default_rng(0)
+        background = np.tile(np.linspace(50, 200, cols), (rows, 1))
+        # Horizontal streaks: constant along the columns, varying row to row.
+        streaks = np.tile(rng.normal(0, 15, rows)[:, None], (1, cols))
+        striped = (background + streaks).astype(np.float32)
+
+        filtered = filtering.log_space_fft_filtering(striped)
+
+        def streak_power(image):
+            """Variance of the row means: what a horizontal streak puts there, and little else."""
+            return float(np.var(image.mean(axis=1)))
+
+        self.assertLess(
+            streak_power(filtered),
+            0.5 * streak_power(striped),
+            "the default parameters left the streaks untouched",
+        )
+
     def test_log_space_fft_filtering_small_image(self):
         """
         Testing filtering with a very small image

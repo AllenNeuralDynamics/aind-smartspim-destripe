@@ -137,7 +137,7 @@ def gaussian_filter(shape, sigma):
 def log_space_fft_filtering(
     input_image: np.array,
     wavelet: Optional[str] = "db3",
-    level: Optional[int] = 0,
+    level: Optional[int] = None,
     sigma: Optional[int] = 64,
     max_threshold: Optional[int] = 4,
 ):
@@ -171,6 +171,10 @@ def log_space_fft_filtering(
         streaks.
     """
     input_image_log = np.log(1.0 + input_image)
+    # pywt reads level=0 as "no decomposition"; pystripe, which this filter follows, means
+    # "maximum level" by it, so 0 maps to None.
+    if not level:
+        level = None
     coeffs = pywt.wavedec2(input_image_log, wavelet=wavelet, level=level)
     approx = coeffs[0]
     detail = coeffs[1:]
