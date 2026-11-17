@@ -366,7 +366,9 @@ def run():
                     """
 
                 channel_start_time = datetime.now(timezone.utc)
-                resource_monitor = utils.ResourceMonitor(interval_seconds=RESOURCE_MONITOR_INTERVAL_SECONDS).start()
+                resource_monitor = utils.ResourceMonitor(
+                    interval_seconds=RESOURCE_MONITOR_INTERVAL_SECONDS
+                ).start()
 
                 zarr_destriper.destripe_channel(
                     zarr_dataset_path=base_path,
