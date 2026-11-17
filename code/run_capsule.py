@@ -31,6 +31,11 @@ from natsort import natsorted
 logger = logging.getLogger(__name__)
 
 
+# Seconds between CPU/RAM samples stored in processing.json for this step.
+# Keep large: every sample adds 360 B to the file (target < 100 KB total).
+RESOURCE_MONITOR_INTERVAL_SECONDS = 600.0
+
+
 def get_data_config(
     data_folder: str,
     processing_manifest_path: Optional[str] = "processing_manifest.json",
@@ -361,7 +366,7 @@ def run():
                     """
 
                 channel_start_time = datetime.now(timezone.utc)
-                resource_monitor = utils.ResourceMonitor(interval_seconds=30.0).start()
+                resource_monitor = utils.ResourceMonitor(interval_seconds=RESOURCE_MONITOR_INTERVAL_SECONDS).start()
 
                 zarr_destriper.destripe_channel(
                     zarr_dataset_path=base_path,
