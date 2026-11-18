@@ -1168,6 +1168,43 @@ def destripe_zarr(
         )
 
 
+def get_flat_for_side(estimated_channel_flats, channel_name, side):
+    """
+    Gets the estimated flatfield of a laser side by matching the side in the
+    file name (estimated_flat_laser_<channel>_side_<side>.tif), not by its
+    position in the list, since a side without tiles has no flatfield.
+
+    Parameters
+    ----------
+    estimated_channel_flats: List[PathLike]
+        Estimated flatfield paths of the channel.
+    channel_name: str
+        Channel name, used for the error message.
+    side: str
+        Laser side as it appears in laser_tiles.json.
+
+    Returns
+    -------
+    PathLike
+        Path of the flatfield of that side.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is not exactly one flatfield for that side.
+    """
+    suffix = f"_side_{side}.tif"
+    matches = [flat for flat in estimated_channel_flats if PurePath(flat).name.endswith(suffix)]
+
+    if len(matches) != 1:
+        raise FileNotFoundError(
+            f"Expected one flatfield ending in '{suffix}' for channel {channel_name}, "
+            f"found {len(matches)}: {[str(flat) for flat in estimated_channel_flats]}"
+        )
+
+    return matches[0]
+
+
 def destripe_channel(
     zarr_dataset_path,
     derivatives_path,
@@ -1207,7 +1244,7 @@ def destripe_channel(
         for side, tiles in laser_tiles.items():
             tile_path_stem = tile_path_parsed.stem.rsplit(".", 1)[0]
             if tile_path_stem in tiles:
-                flatfield_path = estimated_channel_flats[int(side)]
+                flatfield_path = get_flat_for_side(estimated_channel_flats, channel_name, side)
                 break
 
         if flatfield_path is None:

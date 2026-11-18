@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, mock_open, patch
 
 from aind_smartspim_destripe.zarr_destriper import (
     extract_global_to_local,
+    get_flat_for_side,
     get_microscope_flats,
     pad_array_n_d,
     read_json_as_dict,
@@ -117,3 +118,26 @@ class TestZarrDestriper(unittest.TestCase):
         self.assertIn("X_0001", metadata)
         self.assertIn("X_0002", metadata)
         mock_os_exists.assert_called()
+
+
+class TestGetFlatForSide(unittest.TestCase):
+    """Tests the side-to-flatfield matching"""
+
+    CH = "Ex_488_Em_525"
+
+    def flats(self, *sides):
+        return [f"/data/estimated_flat_laser_{self.CH}_side_{s}.tif" for s in sides]
+
+    def test_matches_by_side_name(self):
+        flats = self.flats(0, 1)
+        self.assertTrue(get_flat_for_side(flats, self.CH, "1").endswith("_side_1.tif"))
+        self.assertTrue(get_flat_for_side(flats, self.CH, "0").endswith("_side_0.tif"))
+
+    def test_only_side_one_exists(self):
+        """A position index would raise IndexError here"""
+        flats = self.flats(1)
+        self.assertTrue(get_flat_for_side(flats, self.CH, "1").endswith("_side_1.tif"))
+
+    def test_missing_side_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            get_flat_for_side(self.flats(1), self.CH, "0")
