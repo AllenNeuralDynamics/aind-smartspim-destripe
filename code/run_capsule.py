@@ -339,6 +339,18 @@ def run():
                         f"Error while retrieving flats from the data folder for channel {channel_name}"
                     )
 
+                # A flatfield is valid only with the darkfield it was estimated with
+                estimated_channel_darks = natsorted(
+                    list(data_folder.glob(f"estimated_dark_laser_{channel_name}*.tif"))
+                )
+                darkfield_source = "estimated_dark_laser"
+                if not len(estimated_channel_darks):
+                    darkfield_source = "derivatives/DarkMaster_cropped.tif"
+                    logger.warning(
+                        f"No estimated_dark_laser_{channel_name}*.tif in the data folder: "
+                        "subtracting the current dark from the microscope"
+                    )
+
                 parameters = {
                     "input_path": f"{base_path}/{channel_name}",
                     "output_path": str(results_folder),
@@ -360,10 +372,15 @@ def run():
                 note_shadow_correction = "Applying the flats that come from the microscope"
 
                 if parameters.get("retrospective"):
-                    note_shadow_correction = """The flats were computed from the data \
-                    with basicpy, these were applied with the destriping algorithm \
-                    and with the current dark from the microscope.
-                    """
+                    dark_note = (
+                        "the darkfield each flat was estimated with (estimated_dark_laser_*)"
+                        if estimated_channel_darks
+                        else "the current dark from the microscope (DarkMaster_cropped.tif)"
+                    )
+                    note_shadow_correction = (
+                        "The flats were computed from the data with basicpy, these were "
+                        f"applied with the destriping algorithm and with {dark_note}."
+                    )
 
                 channel_start_time = datetime.now(timezone.utc)
                 resource_monitor = utils.ResourceMonitor(
@@ -379,6 +396,7 @@ def run():
                     estimated_channel_flats=estimated_channel_flats,
                     laser_tiles=laser_tiles,
                     parameters=parameters,
+                    estimated_channel_darks=estimated_channel_darks,
                 )
 
                 resource_monitor.stop()
@@ -427,6 +445,9 @@ def run():
                         output_parameters={
                             "input_location": str(parameters["input_path"]),
                             "duration_seconds": channel_duration_seconds,
+                            "flatfields": [path.name for path in estimated_channel_flats],
+                            "darkfield_source": darkfield_source,
+                            "darkfields": [path.name for path in estimated_channel_darks],
                         },
                         resources=channel_resources,
                         notes=note_shadow_correction,
