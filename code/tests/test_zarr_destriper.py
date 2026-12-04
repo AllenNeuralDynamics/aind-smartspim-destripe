@@ -18,9 +18,9 @@ from aind_smartspim_destripe import zarr_destriper
 from aind_smartspim_destripe.zarr_destriper import (
     destripe_channel,
     extract_global_to_local,
+    get_flat_for_side,
     get_microscope_flats,
     pad_array_n_d,
-    pick_side_file,
     read_json_as_dict,
     resolve_darkfield,
 )
@@ -126,35 +126,6 @@ class TestZarrDestriper(unittest.TestCase):
         mock_os_exists.assert_called()
 
 
-class TestPickSideFile(unittest.TestCase):
-    """Tests for the choice of the flatfield or darkfield of a laser side"""
-
-    def test_picks_the_file_named_with_the_side(self):
-        """Tests the _side_<side>.tif names written by the flatfield estimation"""
-        paths = [
-            Path("estimated_flat_laser_Ex_488_Em_525_side_0.tif"),
-            Path("estimated_flat_laser_Ex_488_Em_525_side_1.tif"),
-        ]
-
-        self.assertEqual(pick_side_file(paths, 0), paths[0])
-        self.assertEqual(pick_side_file(paths, 1), paths[1])
-
-    def test_a_channel_with_one_side_only(self):
-        """Tests that side 1 is found when side 0 has no file"""
-        paths = [Path("estimated_flat_laser_Ex_488_Em_525_side_1.tif")]
-
-        self.assertEqual(pick_side_file(paths, 1), paths[0])
-        self.assertIsNone(pick_side_file(paths, 0))
-
-    def test_names_without_a_side_follow_the_sorted_order(self):
-        """Tests older outputs: side 0 is the first file"""
-        paths = [Path("flat_a.tif"), Path("flat_b.tif")]
-
-        self.assertEqual(pick_side_file(paths, 0), paths[0])
-        self.assertEqual(pick_side_file(paths, 1), paths[1])
-        self.assertIsNone(pick_side_file(paths, 2))
-
-
 class TestResolveDarkfield(unittest.TestCase):
     """Tests for the darkfield subtracted before the flatfield"""
 
@@ -248,11 +219,11 @@ class TestDestripeChannel(unittest.TestCase):
     def test_a_missing_side_file_is_an_error(self):
         """Tests the errors for a side without a flatfield or a darkfield"""
         flats = [self.write("flat", 1, 0.8)]
-        with self.assertRaises(ValueError):
+        with self.assertRaises(FileNotFoundError):
             self.run_channel(flats)
 
         flats = [self.write("flat", 0, 0.5), self.write("flat", 1, 0.8)]
-        with self.assertRaises(ValueError):
+        with self.assertRaises(FileNotFoundError):
             self.run_channel(flats, [self.write("dark", 0, 101)])
 
     def test_an_unknown_tile_is_an_error(self):
@@ -262,3 +233,35 @@ class TestDestripeChannel(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.run_channel(flats)
+
+
+class TestGetFlatForSide(unittest.TestCase):
+    """Tests the side-to-flatfield matching"""
+
+    CH = "Ex_488_Em_525"
+
+    def flats(self, *sides):
+        return [f"/data/estimated_flat_laser_{self.CH}_side_{s}.tif" for s in sides]
+
+    def test_matches_by_side_name(self):
+        flats = self.flats(0, 1)
+        self.assertTrue(get_flat_for_side(flats, self.CH, "1").endswith("_side_1.tif"))
+        self.assertTrue(get_flat_for_side(flats, self.CH, "0").endswith("_side_0.tif"))
+
+    def test_only_side_one_exists(self):
+        """A position index would raise IndexError here"""
+        flats = self.flats(1)
+        self.assertTrue(get_flat_for_side(flats, self.CH, "1").endswith("_side_1.tif"))
+
+    def test_missing_side_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            get_flat_for_side(self.flats(1), self.CH, "0")
+
+    def test_darkfields_are_matched_the_same_way(self):
+        """Tests the per-side darkfields written next to the flatfields"""
+        darks = [f"/data/estimated_dark_laser_{self.CH}_side_{s}.tif" for s in (0, 1)]
+        self.assertTrue(
+            get_flat_for_side(darks, self.CH, "1", kind="darkfield").endswith("_side_1.tif")
+        )
+        with self.assertRaisesRegex(FileNotFoundError, "one darkfield"):
+            get_flat_for_side(darks[:1], self.CH, "1", kind="darkfield")

@@ -868,39 +868,6 @@ def consumer(
     logger.debug(f"[-] Worker {worker_pid} -> Consumer finished consuming data.")
 
 
-def pick_side_file(paths: List[PathLike], side: int) -> Optional[PathLike]:
-    """
-    Picks the file of one laser side from the files of a channel.
-
-    The flatfield estimation writes one flatfield and one darkfield per
-    channel and laser side, named ..._side_<side>.tif. Files without a
-    side in their name (older outputs) are taken in sorted order, side 0
-    first.
-
-    Parameters
-    ----------
-    paths: List[PathLike]
-        Naturally sorted paths of one channel, flats or darks.
-
-    side: int
-        Laser side of the tile.
-
-    Returns
-    -------
-    Optional[PathLike]
-        The file of that side, or None when there is none.
-    """
-    names = [PurePath(str(path)).name for path in paths]
-    for path, name in zip(paths, names):
-        if name.endswith(f"_side_{side}.tif"):
-            return path
-
-    if any("_side_" in name for name in names):
-        return None
-
-    return paths[side] if 0 <= side < len(paths) else None
-
-
 def resolve_darkfield(derivatives_path: PathLike, darkfield: Optional[np.ndarray] = None):
     """
     Gets the darkfield subtracted before the flatfield is applied.
@@ -1243,6 +1210,48 @@ def destripe_zarr(
         )
 
 
+def get_flat_for_side(estimated_channel_flats, channel_name, side, kind="flatfield"):
+    """
+    Gets the estimated flatfield of a laser side by matching the side in the
+    file name (estimated_flat_laser_<channel>_side_<side>.tif), not by its
+    position in the list, since a side without tiles has no flatfield.
+    The darkfields (estimated_dark_laser_<channel>_side_<side>.tif) are
+    matched the same way with kind="darkfield".
+
+    Parameters
+    ----------
+    estimated_channel_flats: List[PathLike]
+        Estimated flatfield paths of the channel.
+    channel_name: str
+        Channel name, used for the error message.
+    side: str
+        Laser side as it appears in laser_tiles.json.
+    kind: str
+        "flatfield" or "darkfield", used for the error message.
+        Default: "flatfield"
+
+    Returns
+    -------
+    PathLike
+        Path of the flatfield of that side.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is not exactly one file for that side.
+    """
+    suffix = f"_side_{side}.tif"
+    matches = [flat for flat in estimated_channel_flats if PurePath(flat).name.endswith(suffix)]
+
+    if len(matches) != 1:
+        raise FileNotFoundError(
+            f"Expected one {kind} ending in '{suffix}' for channel {channel_name}, "
+            f"found {len(matches)}: {[str(flat) for flat in estimated_channel_flats]}"
+        )
+
+    return matches[0]
+
+
 def destripe_channel(
     zarr_dataset_path,
     derivatives_path,
@@ -1298,33 +1307,26 @@ def destripe_channel(
             f"Processing {tile_path} - writing to: {output_folder} - derivatives: {derivatives_path}"
         )
 
-        tile_side = None
+        flatfield_path = None
+        darkfield_path = None
         tile_path_stem = tile_path_parsed.stem.rsplit(".", 1)[0]
         for side, tiles in laser_tiles.items():
             if tile_path_stem in tiles:
-                tile_side = int(side)
+                flatfield_path = get_flat_for_side(estimated_channel_flats, channel_name, side)
+                if estimated_channel_darks:
+                    darkfield_path = get_flat_for_side(
+                        estimated_channel_darks, channel_name, side, kind="darkfield"
+                    )
                 break
 
-        if tile_side is None:
-            raise ValueError(f"Tile {tile_path} not found in {laser_tiles}")
-
-        flatfield_path = pick_side_file(estimated_channel_flats, tile_side)
         if flatfield_path is None:
-            raise ValueError(
-                f"No flatfield for side {tile_side} of tile {tile_path} in {estimated_channel_flats}"
-            )
+            raise ValueError(f"Tile {tile_path} not found in {laser_tiles}")
 
         flatfield = tif.imread(str(flatfield_path))
         print(f"Reading flatfield from {flatfield_path} - shape: {flatfield.shape}")
 
         darkfield = None
-        if estimated_channel_darks:
-            darkfield_path = pick_side_file(estimated_channel_darks, tile_side)
-            if darkfield_path is None:
-                raise ValueError(
-                    f"No darkfield for side {tile_side} of tile {tile_path} in "
-                    f"{estimated_channel_darks}"
-                )
+        if darkfield_path is not None:
             darkfield = tif.imread(str(darkfield_path))
             print(f"Reading darkfield from {darkfield_path} - shape: {darkfield.shape}")
 
