@@ -3,19 +3,26 @@ Test readers
 """
 
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
+import tifffile as tif
 
 sys.path.append("../")
 
 from unittest.mock import MagicMock, mock_open, patch
 
+from aind_smartspim_destripe import zarr_destriper
 from aind_smartspim_destripe.zarr_destriper import (
+    destripe_channel,
     extract_global_to_local,
     get_microscope_flats,
     pad_array_n_d,
+    pick_side_file,
     read_json_as_dict,
+    resolve_darkfield,
 )
 
 
@@ -117,3 +124,141 @@ class TestZarrDestriper(unittest.TestCase):
         self.assertIn("X_0001", metadata)
         self.assertIn("X_0002", metadata)
         mock_os_exists.assert_called()
+
+
+class TestPickSideFile(unittest.TestCase):
+    """Tests for the choice of the flatfield or darkfield of a laser side"""
+
+    def test_picks_the_file_named_with_the_side(self):
+        """Tests the _side_<side>.tif names written by the flatfield estimation"""
+        paths = [
+            Path("estimated_flat_laser_Ex_488_Em_525_side_0.tif"),
+            Path("estimated_flat_laser_Ex_488_Em_525_side_1.tif"),
+        ]
+
+        self.assertEqual(pick_side_file(paths, 0), paths[0])
+        self.assertEqual(pick_side_file(paths, 1), paths[1])
+
+    def test_a_channel_with_one_side_only(self):
+        """Tests that side 1 is found when side 0 has no file"""
+        paths = [Path("estimated_flat_laser_Ex_488_Em_525_side_1.tif")]
+
+        self.assertEqual(pick_side_file(paths, 1), paths[0])
+        self.assertIsNone(pick_side_file(paths, 0))
+
+    def test_names_without_a_side_follow_the_sorted_order(self):
+        """Tests older outputs: side 0 is the first file"""
+        paths = [Path("flat_a.tif"), Path("flat_b.tif")]
+
+        self.assertEqual(pick_side_file(paths, 0), paths[0])
+        self.assertEqual(pick_side_file(paths, 1), paths[1])
+        self.assertIsNone(pick_side_file(paths, 2))
+
+
+class TestResolveDarkfield(unittest.TestCase):
+    """Tests for the darkfield subtracted before the flatfield"""
+
+    def test_the_estimated_darkfield_is_used_when_given(self):
+        """Tests that the microscope dark is not read when a darkfield is given"""
+        darkfield = np.full((4, 5), 101, dtype=np.uint16)
+
+        with patch.object(zarr_destriper.tif, "imread") as imread:
+            result = resolve_darkfield(Path("/derivatives"), darkfield)
+
+        self.assertIs(result, darkfield)
+        imread.assert_not_called()
+
+    def test_the_microscope_dark_without_a_darkfield(self):
+        """Tests the fallback to DarkMaster_cropped.tif"""
+        with tempfile.TemporaryDirectory() as folder:
+            tif.imwrite(Path(folder) / "DarkMaster_cropped.tif", np.full((4, 5), 105, np.uint16))
+
+            result = resolve_darkfield(Path(folder))
+
+        np.testing.assert_array_equal(result, np.full((4, 5), 105))
+
+    def test_missing_microscope_dark(self):
+        """Tests the error when no darkfield is available"""
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(FileNotFoundError):
+                resolve_darkfield(Path(folder))
+
+
+class TestDestripeChannel(unittest.TestCase):
+    """Tests for the flatfield and darkfield given to each tile"""
+
+    def setUp(self):
+        """Builds a local channel with one tile per laser side"""
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.channel = "Ex_488_Em_525"
+        for tile in ("431150_479930", "495950_479930"):
+            (self.root / "data" / self.channel / f"{tile}.ome.zarr").mkdir(parents=True)
+        self.laser_tiles = {"0": ["431150_479930"], "1": ["495950_479930"]}
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def write(self, kind, side, value):
+        """Writes one flatfield or darkfield of the channel"""
+        path = self.root / f"estimated_{kind}_laser_{self.channel}_side_{side}.tif"
+        tif.imwrite(path, np.full((4, 5), value, dtype=np.float32))
+        return path
+
+    def run_channel(self, flats, darks=None):
+        """Runs destripe_channel with the destriping replaced by a recorder"""
+        with patch.object(zarr_destriper, "destripe_zarr") as destripe:
+            destripe_channel(
+                zarr_dataset_path=str(self.root / "data"),
+                derivatives_path=self.root / "derivatives",
+                channel_name=self.channel,
+                results_folder=self.root / "results",
+                xyz_resolution=[2.0, 1.8, 1.8],
+                estimated_channel_flats=flats,
+                laser_tiles=self.laser_tiles,
+                parameters={},
+                estimated_channel_darks=darks,
+            )
+        return {
+            Path(str(call.kwargs["dataset_path"])).name: call.kwargs
+            for call in destripe.call_args_list
+        }
+
+    def test_each_tile_gets_the_flat_and_dark_of_its_side(self):
+        """Tests the per-side selection of both corrections"""
+        flats = [self.write("flat", 0, 0.5), self.write("flat", 1, 0.8)]
+        darks = [self.write("dark", 0, 101), self.write("dark", 1, 109)]
+
+        calls = self.run_channel(flats, darks)
+
+        side_0, side_1 = calls["431150_479930.ome.zarr"], calls["495950_479930.ome.zarr"]
+        self.assertAlmostEqual(float(side_0["flatfield"][0, 0]), 0.5, places=6)
+        self.assertEqual(float(side_0["darkfield"][0, 0]), 101)
+        self.assertAlmostEqual(float(side_1["flatfield"][0, 0]), 0.8, places=6)
+        self.assertEqual(float(side_1["darkfield"][0, 0]), 109)
+
+    def test_without_darks_the_microscope_dark_is_used(self):
+        """Tests that no darkfield is passed when the channel has none"""
+        flats = [self.write("flat", 0, 0.5), self.write("flat", 1, 0.8)]
+
+        calls = self.run_channel(flats)
+
+        self.assertTrue(all(call["darkfield"] is None for call in calls.values()))
+
+    def test_a_missing_side_file_is_an_error(self):
+        """Tests the errors for a side without a flatfield or a darkfield"""
+        flats = [self.write("flat", 1, 0.8)]
+        with self.assertRaises(ValueError):
+            self.run_channel(flats)
+
+        flats = [self.write("flat", 0, 0.5), self.write("flat", 1, 0.8)]
+        with self.assertRaises(ValueError):
+            self.run_channel(flats, [self.write("dark", 0, 101)])
+
+    def test_an_unknown_tile_is_an_error(self):
+        """Tests the error for a tile in no laser side"""
+        self.laser_tiles = {"0": ["431150_479930"]}
+        flats = [self.write("flat", 0, 0.5)]
+
+        with self.assertRaises(ValueError):
+            self.run_channel(flats)

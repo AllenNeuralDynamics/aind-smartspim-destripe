@@ -868,6 +868,80 @@ def consumer(
     logger.debug(f"[-] Worker {worker_pid} -> Consumer finished consuming data.")
 
 
+def pick_side_file(paths: List[PathLike], side: int) -> Optional[PathLike]:
+    """
+    Picks the file of one laser side from the files of a channel.
+
+    The flatfield estimation writes one flatfield and one darkfield per
+    channel and laser side, named ..._side_<side>.tif. Files without a
+    side in their name (older outputs) are taken in sorted order, side 0
+    first.
+
+    Parameters
+    ----------
+    paths: List[PathLike]
+        Naturally sorted paths of one channel, flats or darks.
+
+    side: int
+        Laser side of the tile.
+
+    Returns
+    -------
+    Optional[PathLike]
+        The file of that side, or None when there is none.
+    """
+    names = [PurePath(str(path)).name for path in paths]
+    for path, name in zip(paths, names):
+        if name.endswith(f"_side_{side}.tif"):
+            return path
+
+    if any("_side_" in name for name in names):
+        return None
+
+    return paths[side] if 0 <= side < len(paths) else None
+
+
+def resolve_darkfield(derivatives_path: PathLike, darkfield: Optional[np.ndarray] = None):
+    """
+    Gets the darkfield subtracted before the flatfield is applied.
+
+    A flatfield is valid only with the darkfield it was estimated with,
+    so that darkfield is used when it is given. Otherwise the current dark
+    from the microscope (derivatives/DarkMaster_cropped.tif) is read.
+
+    Parameters
+    ----------
+    derivatives_path: PathLike
+        Derivatives folder with DarkMaster_cropped.tif.
+
+    darkfield: Optional[np.ndarray]
+        Darkfield the flatfield was estimated with. Default: None
+
+    Raises
+    ------
+    FileNotFoundError:
+        If no darkfield is given and DarkMaster_cropped.tif is missing.
+
+    Returns
+    -------
+    np.ndarray
+        The darkfield.
+    """
+    if darkfield is not None:
+        logger.info("Using the darkfield the flatfield was estimated with")
+        return darkfield
+
+    darkfield_path = str(Path(derivatives_path).joinpath("DarkMaster_cropped.tif"))
+    logger.info(f"Loading darkfield from path: {darkfield_path}")
+
+    try:
+        return tif.imread(darkfield_path)
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"Please, provide the current dark from the microscope! Provided path: {darkfield_path}"
+        )
+
+
 def destripe_zarr(
     dataset_path: PathLike,
     multiscale: str,
@@ -883,6 +957,7 @@ def destripe_zarr(
     parameters,
     flatfield=None,
     lazy_callback_fn: Optional[Callable[[ArrayLike], ArrayLike]] = None,
+    darkfield=None,
 ):
     """
     Local 3D combination of predicted gradients.
@@ -928,6 +1003,15 @@ def destripe_zarr(
     results_folder: PathLike
         Path where the results folder for cell segmentation
         is located.
+
+    flatfield: Optional[np.ndarray]
+        Estimated flatfield. None applies the flats of the microscope.
+        Default: None
+
+    darkfield: Optional[np.ndarray]
+        Darkfield the flatfield was estimated with. None subtracts the
+        current dark from the microscope (DarkMaster_cropped.tif).
+        Default: None
 
     """
 
@@ -1052,21 +1136,12 @@ def destripe_zarr(
 
     logger.info(f"Number of workers processing data: {exec_n_workers}")
 
-    darkfield = None
     tile_config = None  # Used when the flats come from the microscope
     retrospective = False if flatfield is None else True
 
     if os.path.exists(derivatives_path):
-        # Reading darkfield
-        darkfield_path = str(derivatives_path.joinpath("DarkMaster_cropped.tif"))
-        logger.info(f"Loading darkfield from path: {darkfield_path}")
-
-        try:
-            darkfield = tif.imread(darkfield_path)
-        except FileNotFoundError:
-            raise FileNotFoundError(
-                f"Please, provide the current dark from the microscope! Provided path: {darkfield_path}"
-            )
+        # The darkfield the flatfield was estimated with, or the microscope dark
+        darkfield = resolve_darkfield(derivatives_path, darkfield)
 
         if flatfield is None:
             channel_name = Path(output_destriped_zarr).parent.name
@@ -1177,8 +1252,28 @@ def destripe_channel(
     estimated_channel_flats,
     laser_tiles,
     parameters,
+    estimated_channel_darks=None,
 ):
-    """Main function"""
+    """
+    Destripes and flatfield-corrects every tile of a channel.
+
+    Each tile gets the flatfield of its laser side and, when given, the
+    darkfield that flatfield was estimated with
+    (estimated_dark_laser_<channel>_side_<side>.tif). Without darkfields
+    the current dark from the microscope is subtracted.
+
+    Parameters
+    ----------
+    estimated_channel_flats: List[PathLike]
+        Naturally sorted flatfields of the channel, one per laser side.
+
+    laser_tiles: Dict[str, List[str]]
+        Tile names of each laser side.
+
+    estimated_channel_darks: Optional[List[PathLike]]
+        Naturally sorted darkfields of the channel, one per laser side.
+        Default: None
+    """
     channel_dataset = f"{zarr_dataset_path}/{channel_name}"
 
     destriped_data_folder = results_folder.joinpath("destriped_data")
@@ -1203,18 +1298,35 @@ def destripe_channel(
             f"Processing {tile_path} - writing to: {output_folder} - derivatives: {derivatives_path}"
         )
 
-        flatfield_path = None
+        tile_side = None
+        tile_path_stem = tile_path_parsed.stem.rsplit(".", 1)[0]
         for side, tiles in laser_tiles.items():
-            tile_path_stem = tile_path_parsed.stem.rsplit(".", 1)[0]
             if tile_path_stem in tiles:
-                flatfield_path = estimated_channel_flats[int(side)]
+                tile_side = int(side)
                 break
 
-        if flatfield_path is None:
+        if tile_side is None:
             raise ValueError(f"Tile {tile_path} not found in {laser_tiles}")
+
+        flatfield_path = pick_side_file(estimated_channel_flats, tile_side)
+        if flatfield_path is None:
+            raise ValueError(
+                f"No flatfield for side {tile_side} of tile {tile_path} in {estimated_channel_flats}"
+            )
 
         flatfield = tif.imread(str(flatfield_path))
         print(f"Reading flatfield from {flatfield_path} - shape: {flatfield.shape}")
+
+        darkfield = None
+        if estimated_channel_darks:
+            darkfield_path = pick_side_file(estimated_channel_darks, tile_side)
+            if darkfield_path is None:
+                raise ValueError(
+                    f"No darkfield for side {tile_side} of tile {tile_path} in "
+                    f"{estimated_channel_darks}"
+                )
+            darkfield = tif.imread(str(darkfield_path))
+            print(f"Reading darkfield from {darkfield_path} - shape: {darkfield.shape}")
 
         destripe_zarr(
             dataset_path=tile_path,
@@ -1231,6 +1343,7 @@ def destripe_channel(
             parameters=parameters,
             flatfield=flatfield,
             lazy_callback_fn=None,
+            darkfield=darkfield,
         )
 
 

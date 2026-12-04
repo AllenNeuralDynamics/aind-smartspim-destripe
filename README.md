@@ -30,7 +30,7 @@ Each image plane is processed as follows:
 5. **Inverse FFT + inverse wavelet** — reconstructs the destriped plane.
 6. **Reverse log transform** — restores original intensity scale.
 7. **Flatfield / darkfield correction** — removes vignetting and uneven illumination using either:
-   - **Retrospective**: flatfield estimated from the data itself via [BaSiC](https://github.com/peng-lab/BaSiCPy).
+   - **Retrospective**: flatfield estimated from the data itself via [BaSiC](https://github.com/peng-lab/BaSiCPy). Each tile gets the flatfield of its laser side (`laser_tiles.json`, file `..._side_<side>.tif`) and the darkfield that flatfield was estimated with (`estimated_dark_laser_<channel>_side_<side>.tif`), since a flatfield is valid only with its darkfield. Without `estimated_dark_laser_*` files the current dark from the microscope (`derivatives/DarkMaster_cropped.tif`) is subtracted, with a warning. `processing.json` records the files used (`flatfields`, `darkfields`, `darkfield_source`).
    - **Prospective**: pre-computed flatfields from the microscope, matched to each tile by position and emission wavelength.
 
 **Dual-mode filtering** — before filtering, the algorithm checks whether a slice contains cells (foreground mean > background mean and mean intensity > x_intensity). Two parameter sets are used:
@@ -103,7 +103,8 @@ data/
 ├── data_description.json
 ├── preprocess_<channel>.json
 ├── laser_tiles.json
-├── estimated_flat_laser_<channel>*.tif   # per-channel flatfields
+├── estimated_flat_laser_<channel>_side_<side>.tif   # flatfield per channel and laser side
+├── estimated_dark_laser_<channel>_side_<side>.tif   # darkfield each flatfield was estimated with
 └── derivatives/                          # optional prospective flats
     ├── FlatReal*.tif
     └── DarkMaster_cropped.tif
